@@ -20,147 +20,160 @@ import string
 # =====================
 # CONFIGURATION
 # =====================
-source_file = "raw/chemical.txt"
-target_file = "raw/chemical_output.txt"
+source_file = "raw/the-blackmailers.rst"
+target_file = "raw/the-blackmailers_output.rst"
 dictionary_file = "words_dictionary.json"
 extra_words_file = "words_extra.json"
 
-# =====================
-# REGEX PATTERNS
-# =====================
-
-SINGLE_QUOTE = r"[‘’]"
-DOUBLE_QUOTE = r"[“\"”]"
-DASH = r"[—⸺⸻—]{1,}"
-
-DOTS_X4 = r"(?<!^)(\.\s?){3}\."
-DOTS_X3 = r"""(?<!^)(\.\s?){2}\."""
-
-NEWLINE_X3 = r"""\n\n\n"""
-
-SPACE_BEFORE_PUNCT = r"\s([?!,;])"
-
-BRACKET_ALONE = r"\s[\[\]]"
-BRACKET_AFTER_LOWERCASE = r'([a-z])[\[\]]'
-BRACKET_AFTER_CAP_J = r"\sJ[\{\]]\s"
-
-VERTICAL_BAR_INSIDE_SPACES = r"(\s\| )"
-VERTICAL_BAR_END_OF_LINE = r"""\s\|\n"""
-
-HYPHENATED_WORDS = r"[^\s]+-\s?\n[^\s]+"
-
-WORDS = r"""\b[\w‘'’]+\b"""
-APOSTROPHES = r"[a-zA-z]+['‘’][a-zA-z]+"
-
-NUMERIC_ONES = ' 1 '
-
-# =====================
-# OTHER ELEMENTS
-# =====================
-
-CONTRACTIONS = ["n't", "'ll", "'re", "'s"]
-
-# =====================
-
-def normalize_quotes(text):
-    text = re.sub(SINGLE_QUOTE, "'", text)
-    text = re.sub(DOUBLE_QUOTE, '"', text)
-    return text
-
-def normalize_dashes(text):
-    return re.sub(DASH, "—", text)
-
-def normalize_ellipses(text):
-    text = re.sub(DOTS_X4, '. …', text)
-    text = re.sub(DOTS_X3, ' … ', text)
-    return text
-
-def normalize_section_breaks(text):
-	replace = r"\n\n---- \n\n"
-	text = re.sub(NEWLINE_X3, replace, text)  
-	return text
-
-def as_paragraphs(text):
-	text = re.sub("\n\n\n", "\n\n", text)
-	return text.split("\n\n")
-
-def remove_space_before_punctuation(text):
-	text = re.sub(SPACE_BEFORE_PUNCT, r"\1", text)  
-	return text
-
-def remove_space_before_quote(text):
-	# space after beginning opening quote
-	match = r"""^"\s"""
-	replace = '"'
-	text = re.sub(match, replace, text)  
-	# space after opening quote after period
-	match = r'\.\s"\s'
-	replace = '." '
-	text = re.sub(match, replace, text)  
-	# space after closing quote after comma
-	match = r',\s"\s'
-	replace = '," '
-	text = re.sub(match, replace, text)  
-	# space between ? and quote
-	match = r'[?]\s"'
-	replace = '?"'
-	text = re.sub(match, replace, text)  
-	# space between ! and quote
-	match = r'[!]\s"'
-	replace = '!"'
-	text = re.sub(match, replace, text)  
-	return text
-
-def fix_ocr_errors_dup_double_quote(text):
-	match = '""'
-	replace = '"'
-	text = re.sub(match, replace, text)  
-	return text
-
-def dehyphenate_words(text):
-	matches = re.findall(HYPHENATED_WORDS, text)
-	for match in matches:
-		non_hyphenated = match.replace("-", "").replace("\n", "") + "\n"
-		text = text.replace(match, non_hyphenated)
-	return text
-
-def find_apostrophes(text):
-	return re.findall(APOSTROPHES, text)
-
-def find_words(text):
-    return re.findall(WORDS, dehyphenate_words(text))
-
-def fix_ocr_errors_brackets(text):
-    """Replace common OCR bracket misrecognitions."""
-    text = re.sub(BRACKET_ALONE, ' I', text)  
-    text = re.sub(BRACKET_AFTER_LOWERCASE, r'\1l', text)
-    text = re.sub(BRACKET_AFTER_CAP_J, " I ", text)  
-    return text
-
-def fix_ocr_errors_vert_bars(text):
-	text = re.sub(VERTICAL_BAR_INSIDE_SPACES, " I ", text)  
-	text = re.sub(VERTICAL_BAR_END_OF_LINE, """ I\n""", text)  
-	return text
-
-def flag_sequential_periods(text):
-	text = re.sub(r"(\. \s{0,}\.)", r'{{ \1 }}', text)
-	return text
-
-def fix_ocr_errors_numeric_one(text):
-	text = re.sub(NUMERIC_ONES, ' I ', text)  
-	return text
-
-def flag_unusual_words(text):
-	nonstandard_words = []
+def load_dictionaries():
 	with open(dictionary_file) as f:
 		legit_words = json.load(f)
 	with open("words_extra.json") as f:
 		extra_words = json.load(f)
 	legit_words = dict(legit_words, **extra_words)
+	return legit_words
+USUAL_WORDS = load_dictionaries()
 
-	unique_words = find_words(text)
+# =====================
+# REGEX PATTERNS
+# =====================
+
+NL_X3 = r"""\n\n\n"""
+WORDS = r"""\b[\w‘'’]+\b"""
+APOSTROPHES = r"[a-zA-z]+['‘’][a-zA-z]+"
+NEW_PARAGRAPH = "\n\n" 
+CONTRACTIONS = ["n't", "'ll", "'re", "'s"]
+BRACK = r"[\[\]\{\}]" # any bracket or brace
+
+ALL_CAPS = r"([A-Z'‘’]+[^\w])"
+
+
+# OCR misreads of capital-"I"
+I = [
+	(r"""\s\|\n""", """ I\n"""), # vert bar at end of line
+	(r"(\s\| )", " I "), # solo vert bar
+	(f"(?<!{BRACK}){BRACK}(?!{BRACK})", ' I '), # bracket or brace, next to bracket or brace
+	(r'([" ])1 ', r'\1I '), # numeric one after quote or space
+	(r'T([ \n])', r'I\1'), # capital T alone or at EOL
+]
+
+# Space errors around punctuation
+P = [
+	(r"\s([?!,;:])", r"\1"), # extra space before punctuation
+	(r'\.\s"\s', '." '), # extra space after quote after period
+	(r',\s"\s', '," '), # extra space before closing quote after comma
+	(r'[?]\s"', '?"'), # extra space between ? and quote
+	(r'[!]\s"', '!"'), # extra space between ! and quote
+	(r'\s"\.', '".'),   # space before quote+period (always wrong)
+	(r'\s"\?', '"?'),   # space before quote+question
+	(r'\s"\!', '"!'),   # space before quote+exclamation
+]
+
+# Simplify quotes, removing common errors
+Q = [
+	(r"[‘'’]", "'"), # single quote
+	(r"[“\"”]",'"'), # double quote
+	(r'\n"\s', '\n"'), # extra space after quote at start of line
+	(r'""', '"'), # duplicate double quotes
+	(r"''", '"'), # two single quotes to double-quote
+]
+
+# Dash-like things mapped to emdash
+D = [
+	(r"[—⸺⸻—~]{1,}", "—") # dashes
+]
+
+# Map ellipses and flag questionable
+E = [
+	(r"(?<!^)(\.\s?){3}\.", '. …'), # four dots -> period + ellipsis
+	(r"""(?<!^)(\.\s?){2}\.""", ' … '), # three dots -> ellipsis	
+	(r"(\. \s{0,}\.)", r'{{ \1 }}'), #  # two dots -> flagged ellipsis
+]
+
+# Section breaks
+S = [
+	(r"""\n\n\n""", r"\n\n---- \n\n"), # extra line to rst
+]
+
+# Extra spaces
+T = [
+	(r' {2,}', ' '), # multiple spaces together
+	(r'\n ', '\n'), # spaces at beginning of line
+]
+
+
+# =====================
+
+def de_allcap_first_word (text):
+    all_cap_words = [w for w in re.findall(WORDS, text) if w.isupper() and len(w)>1]
+    text = text.replace(all_cap_words[0], string.capwords(all_cap_words[0]), 1)
+    return text
+
+def fix_ocr_I (text):
+    for i in I:
+        text = re.sub(*i, text)
+    return text
+
+def fix_space_errors(text):
+    for p in P:
+        text = re.sub(*p, text)
+    return text
+
+def fix_extra_spaces(text):
+    for t in T:
+        text = re.sub(*t, text)
+    text = text.replace("\n ", "\n")
+    return text
+
+def normalize_quotes(text):
+    for q in Q:
+        text = re.sub(*q, text)
+    return text
+
+def normalize_dashes(text):
+    for d in D:
+        text = re.sub(*d, text)
+    return text
+
+def normalize_ellipses(text):
+    for e in E:
+        text = re.sub(*e, text)
+    return text
+
+def normalize_section(text):
+    for s in S:
+        text = re.sub(*s, text)
+    return text
+
+def dehyphenate(text):
+	HYPHENATED_WORDS = r"([^\s]+-\s?\n[^\s]+)"
+	hyphenated_words = re.findall(HYPHENATED_WORDS, text)
+	for split_word in hyphenated_words:
+		pt1 = split_word.split()[0].strip('-')
+		pt2 = split_word.split()[1]
+		pt2_ltrs = ''.join([c for c in pt2 if c in string.ascii_letters])
+		hyphenated = pt1 + pt2_ltrs in USUAL_WORDS
+		if not hyphenated:
+			compound = pt1 in USUAL_WORDS and pt2_ltrs in USUAL_WORDS
+			unusual = not compound
+		if hyphenated:
+			joined_word = pt1 + pt2 + "\n"
+		elif compound:
+			joined_word = pt1 + '-' + pt2 + "\n"
+		elif unusual:
+			joined_word = "{{" + pt1 + '-' + pt2 + "}}" + "\n"
+		text = text.replace(split_word, joined_word)
+	return text
+
+def warning_header(cat):
+	h = "\n" + "="*21 + "\n" + cat.upper() + "\n" + "="*21 + "\n\n"
+	return h
+
+def flag_unusual_words(text):
+	nonstandard_words = []
+	unique_words = re.findall(WORDS, dehyphenate(text))
 	for w in unique_words:
-		if w.lower() not in legit_words:
+		if w.lower() not in USUAL_WORDS:
 			nonstandard_words.append(w)
 	counter = collections.Counter(nonstandard_words)
 	dubious_words = []
@@ -169,23 +182,24 @@ def flag_unusual_words(text):
 		# Contractions and possessive, first part is listed
 		if "'" in c:
 			for j in CONTRACTIONS:
-				if c.endswith(j) and c.replace(j, "") in legit_words:
+				if c.endswith(j) and c.replace(j, "") in USUAL_WORDS:
 					pass
 		# Likely proper name: Capitalized and repeated
 		elif counter[c] > 1 and c[0] in string.ascii_uppercase:
 			pass
+		elif all([t in string.digits for t in c]):
+			pass
 		else:
 			dubious_words.append(c)
-
-	text = text + "\n" + "="*13 + "\n" + "DUBIOUS WORDS" + "\n" + "="*13 + "\n\n"
-	for d in dubious_words:
-		text = text + d + "\n"
+	if dubious_words:
+		text = text + warning_header("unusual words")
+		for d in dubious_words:
+			text = text + d + "\n"
 	return text
 
 def flag_unpaired_double_quotes(text):
-	paras = as_paragraphs(text)
-	warnings = "\n" + "="*21 + "\n" + "DUBIOUS DOUBLE QUOTES" + "\n" + "="*21 + "\n\n"
-	for p in paras:
+	warnings = ""
+	for p in text.split(NEW_PARAGRAPH):
 		if p.count('"') % 2 > 0:
 			warnings += "¶: " + p[:20] + " ... \n"
 			indices = [i for i, char in enumerate(p) if char == '"']
@@ -193,13 +207,14 @@ def flag_unpaired_double_quotes(text):
 				warnings += '  ⸺ '
 				warnings += p.replace('\n', " ")[max(0,i-10):min(i+10,len(p))]
 				warnings += "\n"
+	if warnings:
+		warnings = warning_header('unusual double quotes') + warnings
 	return text + warnings
 
 def flag_unpaired_single_quotes(text):
-	paras = as_paragraphs(text)
-	warnings = "\n" + "="*21 + "\n" + "DUBIOUS SINGLE QUOTES" + "\n" + "="*21 + "\n\n"
-	for p in paras:
-		num_apostrophes = len(re.findall(r"[a-z]'[a-z]", p))
+	warnings = ""    
+	for p in text.split(NEW_PARAGRAPH):
+		num_apostrophes = len(re.findall(r"[A-Za-z]'[A-Za-z]", p))
 		if (p.count("'")-num_apostrophes)%2 > 0:
 			warnings += "¶: " + p[:20] + " ... \n"
 			warnings += '  ' + str((p.count("'"))) + ' single quotes \n'
@@ -210,29 +225,34 @@ def flag_unpaired_single_quotes(text):
 				warnings += p.replace('\n', " ")[max(0,i-10):min(i+10,len(p))]
 				warnings += "\n"
 			warnings += "\n"
+	if warnings:
+		warnings = warning_header('unusual single quotes') + warnings
 	return text + warnings
 
-TRANSFORMATION_PIPELINE = [
+def normalize_paragraphs(text):
+    """Ensure consistent paragraph spacing"""
+    # Replace 3+ newlines with exactly 2
+    text = re.sub(r'\n{3,}', '\n\n', text)
+    return text
+
+TRANSFORMS = [
     normalize_quotes,
     normalize_dashes,
     normalize_ellipses,
-    normalize_section_breaks,
-    remove_space_before_punctuation,
-    remove_space_before_quote,
-    dehyphenate_words,
-    fix_ocr_errors_brackets,
-    fix_ocr_errors_vert_bars,
-    fix_ocr_errors_numeric_one,
-    fix_ocr_errors_dup_double_quote,
-    flag_sequential_periods,
+    normalize_section,
+    de_allcap_first_word,
+    dehyphenate,
+    fix_ocr_I,
     flag_unusual_words,
     flag_unpaired_double_quotes,
     flag_unpaired_single_quotes,
+    fix_space_errors,
+    fix_extra_spaces,
+    normalize_paragraphs,
 ]
 
 def clean_text(text):
-    """Apply all transformations in sequence"""
-    for transform in TRANSFORMATION_PIPELINE:
+    for transform in TRANSFORMS:
         text = transform(text)
     return text
 
